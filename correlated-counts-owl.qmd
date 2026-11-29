@@ -25,7 +25,7 @@ format:
     smooth-scroll: true
     anchor-sections: true
     link-external-newwindow: true
-    embed-resources: false
+    embed-resources: true
     include-in-header:
       - text: |
           <style>
