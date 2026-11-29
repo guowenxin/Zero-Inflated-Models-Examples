@@ -1,0 +1,425 @@
+---
+title: "Owl Nestlings: Zero-Inflated GLMMs for Correlated Counts"
+format:
+  html:
+    theme:
+      light: minty
+      dark: darkly
+    toc: true
+    toc-location: left
+    toc-depth: 3
+    toc-title: "Contents"
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    code-tools: true
+    code-copy: true
+    code-overflow: wrap
+    code-annotations: hover
+    highlight-style: github
+    fig-align: center
+    fig-width: 8
+    fig-height: 4.5
+    fig-dpi: 150
+    df-print: kable
+    smooth-scroll: true
+    anchor-sections: true
+    link-external-newwindow: true
+    embed-resources: true
+    include-in-header:
+      - text: |
+          <style>
+            .key-result { border-left: 5px solid #18bc9c; background: rgba(24,188,156,.08);
+                          padding: .8em 1.1em; margin: 1.2em 0; border-radius: 4px; }
+            .key-result strong { color: #128f76; }
+            h2 { border-bottom: 2px solid rgba(127,127,127,.25); padding-bottom: .25em; margin-top: 2em; }
+            .table { font-size: .92em; }
+            details > summary { font-weight: 600; }
+          </style>
+execute:
+  warning: false
+  message: false
+---
+
+::: {.callout-note}
+## Objectives
+
+1. Fit ZIP, ZINB, ZIGP and ZICMP mixed models (and their non-ZI counterparts) with in `glmmTMB`
+2. Compare models using BIC
+:::
+
+
+## Setup {#sec-setup}
+
+```{r}
+#| label: setup1
+#| code-fold: show
+library(glmmTMB)  
+library(tidyverse)   
+library(knitr)     
+```
+
+```{r}
+#| include: false
+theme_set(theme_bw(base_size = 11) +
+theme(plot.title = element_text(size = 12, face = "bold"),
+      panel.grid.minor = element_blank()))
+```
+
+## Data {#sec-data}
+
+The data come from Roulin & Bersier (2007), which is also in package **glmmTMB**. Barn owl nestlings were recorded in 27 nests; on each parental feeding visit, the response is the number of calls nestlings made to each other while the parents were away.
+
+| Variable | Role | Description |
+|:---|:---|:---|
+| `SiblingNegotiation` | **Response** | Count of nestling vocalizations while parents were absent |
+| `FoodTreatment` | Fixed effect | Nestlings were `Deprived` or `Satiated` |
+| `SexParent` | Fixed effect | Sex of the provisioning parent (`Female` or `Male`) |
+| `BroodSize` | Offset | Number of nestlings in the nest |
+| `Nest` | Random effect | 27 nest locations; nests were visited repeatedly |
+
+```{r}
+#| label: load-data
+data(Owls)
+head(Owls)
+```
+
+```{r}
+#| label: data-summary
+#| include: false
+n_obs <- nrow(Owls)
+n_nest <- nlevels(factor(Owls$Nest))
+p_zero <- mean(Owls$SiblingNegotiation == 0)
+```
+
+The data set has **`r n_obs` observations** from **`r n_nest` nests**, and **`r sprintf("%.1f%%", 100 * p_zero)`** of the counts are exactly zero.
+
+```{r}
+#| label: fig-hist
+#| fig-cap: "Distribution of sibling negotiation counts."
+ggplot(Owls, aes(x = SiblingNegotiation,
+                 fill = SiblingNegotiation == 0)) +
+  geom_bar() +
+  scale_fill_manual(values = c(`TRUE` = "steelblue", `FALSE` = "grey"),
+                    labels = c(`TRUE` = "Zero", `FALSE` = "Positive"),
+                    name = NULL) +
+  labs(x = "Sibling negotiation (number of calls)", y = "Frequency") +
+  theme(legend.position = "inside", legend.position.inside = c(0.9, 0.8))
+```
+
+The zero bar is far taller than any other value, which suggest potential zero inflation and overdispersion.
+
+
+## Modeling {#sec-model}
+
+For parental feeding visit $j$ at nest $i$:
+
+$$
+\begin{aligned}
+Y_{ij} \mid a_i &\sim \text{ZI}(\mu_{ij},\, \pi,\, \phi)\\[2pt]
+\log \mu_{ij} &= \underbrace{\log(\texttt{BroodSize}_{ij})}_{\text{offset}}
+  + \beta_0 + \beta_1\,\texttt{Satiated}_{ij} + \beta_2\,\texttt{Male}_{ij}
+  + \beta_3\,(\texttt{Satiated}\times\texttt{Male})_{ij} + a_i\\[2pt]
+a_i &\sim N(0, \sigma^2_{\text{nest}})\\[2pt]
+\text{logit}(\pi) &= \alpha_0 \quad \text{(constant zero-inflation probability)}
+\end{aligned}
+$$
+
+where $\text{ZI}$ is one of Poisson, negative binomial (NB), generalized Poisson (GP) or Conway–Maxwell–Poisson (CMP), and $\phi$ is the dispersion parameter. $\pi$ denotes the mix proportion, where $\pi = 0$ represents the non-ZI GLMM. Reference group: female, deprived food treatment.
+
+
+```{r}
+#| label: reference-level
+#| include: false
+Owls$FoodTreatment <- relevel(factor(Owls$FoodTreatment), ref = "Deprived")
+Owls$SexParent <- relevel(factor(Owls$SexParent), ref = "Female")
+```
+
+```{r}
+#| label: formula
+#| code-fold: show
+model_formula <- SiblingNegotiation ~ FoodTreatment * SexParent +  
+  offset(log(BroodSize)) +                                         # <1>
+  (1 | Nest)                                                       # <2>
+```
+1. Log brood size is an offset (coefficient fixed at 1). The number of calls is assumed to be **proportional to brood size**
+2. A random intercept for each nest captures within-nest correlation.
+
+## Fitting the eight models {#sec-fit}
+
+### Non-zero-inflated GLMMs
+
+```{r}
+#| label: fit-non-zi
+#| code-fold: show
+#| cache: true
+fit_poi <- glmmTMB(model_formula, 
+                   family = poisson(), ziformula = ~0, data = Owls) # <1>
+fit_nb <- glmmTMB(model_formula, 
+                  family = nbinom2(), ziformula = ~0, data = Owls) # <2>
+fit_gp <- glmmTMB(model_formula, 
+                  family = genpois(), ziformula = ~0, data = Owls)
+fit_cmp <- glmmTMB(model_formula, 
+                   family = compois(), ziformula = ~0, data = Owls) 
+```
+1. Fit non-zero-inflated model
+2. `nbinom2()` is the negative binomial distribution with quadratic parameterization: $\mu(1+\mu/\phi)$, which is probably the one used in the paper. `nbinom1()` gives the linear version, $\mu(1+\phi)$.
+
+
+### Zero-inflated GLMMs
+
+```{r}
+#| label: fit-zi
+#| code-fold: show
+#| cache: true
+fit_zip <- glmmTMB(model_formula, 
+                   family = poisson(), ziformula = ~1, data = Owls) # <1>
+fit_zinb <- glmmTMB(model_formula, 
+                    family = nbinom2(), ziformula = ~1, data = Owls)
+fit_zigp <- glmmTMB(model_formula, 
+                    family = genpois(), ziformula = ~1, data = Owls)
+fit_zicmp <- glmmTMB(model_formula, 
+                     family = compois(), ziformula = ~1, data = Owls)
+```
+1. `ziformula = ~1` gives a single, constant zero-inflation probability. Covariates could be added here too.
+
+
+
+```{r}
+#| label: collect-models
+#| include: false
+models <- list(Poi = fit_poi, NB = fit_nb, GP = fit_gp, CMP = fit_cmp,
+               ZIP = fit_zip, ZINB = fit_zinb, ZIGP = fit_zigp, ZICMP = fit_zicmp)
+```
+
+
+## BIC {#sec-bic}
+
+```{r}
+#| label: tbl-bic
+#| tbl-cap: BIC for the eight models.
+bic <- sapply(models, BIC)
+
+bic_table <- data.frame(
+  Distribution = c("Poisson", "Negative binomial",
+                   "Generalized Poisson", "Conway–Maxwell–Poisson"),
+  `Non-ZI` = bic[c("Poi", "NB", "GP", "CMP")],
+  `ZI`     = bic[c("ZIP", "ZINB", "ZIGP", "ZICMP")],
+  check.names = FALSE, row.names = NULL
+)
+
+kable(bic_table, align = c("l","r","r"), digits = 3)
+```
+
+::: {.result}
+The **ZIGP** model has the smallest BIC (`r round(min(bic),3)`). The Poisson and ZIP fits have larger BIC values, which suggests evidence of **overdispersion**. The three overdispersed families all fit much better, and adding zero inflation improves each of them.
+:::
+
+### ZIGP model
+<details>
+<summary>Full `summary()` of the ZIGP model</summary>
+
+```{r}
+#| label: zigp-summary
+#| code-fold: false
+summary(fit_zigp)
+```
+
+## Fixed effects {#sec-fixed}
+
+We extract each model's conditional-model coefficients with 95% Wald confidence intervals, $\hat\beta \pm 1.96\,\widehat{\text{SE}}$.
+
+```{r}
+#| label: extract-coefs
+#| code-fold: show
+extract_coefs <- function(model, name) {
+  b  <- fixef(model)$cond
+  se <- sqrt(diag(vcov(model)$cond))
+  out <- data.frame(name = names(b),
+                    estimate = unname(b),
+                    ci.lower = unname(b - qnorm(0.975) * se),
+                    ci.upper = unname(b + qnorm(0.975) * se),
+                    model = name, row.names = NULL)
+  subset(out, name != "(Intercept)")
+}
+
+coefs <- do.call(rbind, Map(extract_coefs, models, names(models)))
+
+names <- c("FoodTreatmentSatiated", "SexParentMale",
+           "FoodTreatmentSatiated:SexParentMale")
+coefs$name  <- factor(coefs$name, levels = rev(names))
+coefs$model <- factor(coefs$model, levels = names(models))
+coefs$ZI    <- ifelse(grepl("^ZI", coefs$model), "Zero-inflated", "Non-zero-inflated")
+```
+
+
+:::{.callout-note}
+Wamer colors with circles represent non-zero-inflated models, whereas colder colors with triangles represent zero inflated models.
+:::
+
+```{r}
+#| label: fig-coefs
+#| fig-cap: "Estimated fixed-effects coefficients with 95% confidence intervals from the eight models."
+#| fig-height: 5
+
+warm_cold_cols <- c(Poi="#BD3106FF", NB="#D9700EFF", GP="#E9A00EFF", CMP= "#EEBE04FF", 
+                    ZIP="#5B7314FF", ZINB="#C3D6CEFF", ZIGP="#89A6BBFF", ZICMP="#454B87FF")
+ggplot(coefs, aes(x = estimate, y = name, colour = model, shape = model)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_errorbar(aes(xmin = ci.lower, xmax = ci.upper),
+                width = 0, linewidth = 0.5,
+                position = position_dodge(width = 0.6)) +
+  geom_point(size = 2, position = position_dodge(width = 0.6)) +
+  scale_colour_manual(values = warm_cold_cols) +
+  scale_shape_manual(values = c(Poi = 16, NB = 16, GP = 16, CMP = 16,
+                                ZIP = 17, ZINB = 17, ZIGP = 17, ZICMP = 17)) +
+  labs(title = "Estimated fixed-effects coefficients",
+       x = "Coefficient estimate (log scale)", y = NULL,
+       colour = "Model", shape = "Model") +
+  theme(axis.text.y = element_text(face = "bold"))
+```
+
+::: {.result}
+All eight models agree: only **`FoodTreatment`** is significant since the upper bound of its confidence interval is below zero, so satiated nestlings negotiate less than deprived ones. The intervals for `SexParent` and the interaction term include zero in every model.
+:::
+
+:::{callout-tip}
+A very useful website for selecting colors: <https://r-graph-gallery.com/color-palette-finder>.
+:::
+
+
+
+## Random effects  {#sec-random}
+
+The random intercepts $\hat a_i$ show how much each nest's calling rate deviates from the population average, after accounting for the fixed effects.
+
+```{r}
+#| label: fig-ranef
+#| fig-cap: "Estimated random intercepts for the 27 nests using the ZIGP model"
+
+re_df <- as.data.frame(ranef(fit_zigp))
+re_df <- re_df %>% subset(component == "cond" & grpvar == "Nest")
+re_df$largest <- abs(re_df$condval) == max(abs(re_df$condval))
+
+ggplot(re_df, aes(x = grp, y = condval, color = largest)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  geom_point(size = 2) +
+  scale_colour_manual(values = c(`FALSE` = "black", `TRUE` = "red"), guide = "none") +
+  labs(title = "Random effects for owl nestlings data (ZIGP fit)",
+       x = "Random effect", y = "Nest") +
+  theme_bw(base_size = 11) +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) +
+  labs(title = "Random effects for owl nestlings data under ZIGP",
+       x = "Random intercept", y = "Nest")
+```
+
+::: {.result}
+The nest with the largest effect in absolute value is **Jeuss**. There exist between-nest variations.
+:::
+
+
+## A Bayesian approach!
+
+### Multilevel Model with brms
+
+A very useful video: <https://www.youtube.com/watch?v=-JUDynLUShA>
+
+```{r}
+#| label: setup2
+#| code-fold: show
+library(brms)
+```
+
+
+```{r}
+#| label: fit-brm-zinb
+#| code-fold: show
+fit_brm_zinb <- brm(
+  bf(model_formula,                                   # <1>
+     zi ~ 1),                                         # <2>
+  family = zero_inflated_negbinomial(),               # <3>
+  data   = Owls,
+  chains = 4, iter = 2000, warmup = 1000,
+  cores  = 4, seed = 612,
+  file   = "brm_zinb", file_refit = "on_change"      
+)
+```
+1. The **same formula** as the glmmTMB models, with the offset and `(1 | Nest)` included.
+2. A constant zero-inflation probability, like `ziformula = ~1`.
+3. Like `nbinom2()`.
+
+### Priors
+We use brms's default priors. The nest SD has a half-Student-t(3, 0, 2.5) prior, which is a weakly informative prior belongs to the half-t family, as recommended in Gelman (2006).
+
+::: {.callout-note}
+### MCMC convergence
+Every `Rhat` is ≤ 1.01 and the bulk and tail effective sample sizes are large (> 400).
+:::
+
+<details>
+<summary>Full `summary()` of the brms fit</summary>
+
+```{r}
+#| label: brm-summary
+#| code-fold: false
+summary(fit_brm_zinb)
+```
+
+::: {.panel-tabset}
+
+### Posterior predictive check
+
+```{r}
+#| label: fig-brm-ppcheck
+#| fig-cap: "Rootogram for the brms ZINB fit: bars are observed frequencies (square-root scale), and the line with its band is the posterior predictive expectation."
+pp_check(fit_brm_zinb, type = "rootogram", ndraws = 200)
+```
+
+:::
+
+### Comparing glmmTMB and brms
+
+```{r}
+#| label: bayes-compare
+# glmmTMB (maximum likelihood, 95% Wald CI)
+cmp_tmb <- extract_coefs(fit_zinb, "glmmTMB")
+
+# brms (posterior mean, 95% credible interval)
+fe_brm  <- fixef(fit_brm_zinb)[names, ]
+cmp_brm <- data.frame(name = names, estimate = fe_brm[, "Estimate"],
+                      ci.lower = fe_brm[, "Q2.5"], ci.upper = fe_brm[, "Q97.5"],
+                      model = "brms")
+
+cmp_all <- rbind(cmp_tmb[, names(cmp_brm)], cmp_brm)
+rownames(cmp_all) <- NULL
+cmp_all$name  <- factor(cmp_all$name, levels = rev(names))
+cmp_all$model <- factor(cmp_all$model, levels = c("glmmTMB", "brms"))
+```
+
+```{r}
+#| label: fig-bayes-coefs
+#| fig-cap: "ZINB fixed effects from glmmTMB and from brms."
+#| fig-height: 4
+ggplot(cmp_all, aes(x = estimate, y = name, colour = model, shape = model)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_errorbar(aes(xmin = ci.lower, xmax = ci.upper),
+                width = 0, linewidth = 0.6,
+                position = position_dodge(width = 0.4)) +
+  geom_point(size = 2.4, position = position_dodge(width = 0.4)) +
+  scale_colour_manual(values = c("glmmTMB" = "red2",
+                                 "brms"  = "steelblue")) +
+  scale_shape_manual(values = c(16, 17)) +
+  labs(x = "Coefficient estimate (log scale)", y = NULL,
+       colour = NULL, shape = NULL) +
+  theme(axis.text.y = element_text(face = "bold"), legend.position = "top")
+```
+
+### Other packages
+- MCMCglmm
+- INLA
+- and more
+
+## References {#sec-refs .unnumbered}
+- Young, D. S., Roemmele, E. S., & Shi, X. (2022). Zero-inflated modeling part II: Zero-inflated models for complex data structures. *WIREs Computational Statistics*, 14(2), e1540. <https://doi.org/10.1002/wics.1540>
+- Gelman, A. (2006). Prior distributions for variance parameters in hierarchical models (comment on article by Browne and Draper). *Bayesian Analysis*, 1(3), 515–534. <https://doi.org/10.1214/06-BA117A>
+

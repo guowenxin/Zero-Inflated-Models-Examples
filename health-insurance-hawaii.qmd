@@ -1,0 +1,350 @@
+---
+title: "Hawaii Health Insurance: Zero-Inflated Count Regression"
+format:
+  html:
+    theme:
+      light: minty
+      dark: darkly
+    toc: true
+    toc-location: left
+    toc-depth: 3
+    toc-title: "Contents"
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    code-tools: true
+    code-copy: true
+    code-overflow: wrap
+    code-annotations: hover
+    highlight-style: github
+    fig-align: center
+    fig-width: 8
+    fig-height: 4.5
+    fig-dpi: 150
+    df-print: kable
+    smooth-scroll: true
+    anchor-sections: true
+    link-external-newwindow: true
+    embed-resources: true
+    include-in-header:
+      - text: |
+          <style>
+            .key-result { border-left: 5px solid #18bc9c; background: rgba(24,188,156,.08);
+                          padding: .8em 1.1em; margin: 1.2em 0; border-radius: 4px; }
+            .key-result strong { color: #128f76; }
+            h2 { border-bottom: 2px solid rgba(127,127,127,.25); padding-bottom: .25em; margin-top: 2em; }
+            .table { font-size: .92em; }
+            details > summary { font-weight: 600; }
+          </style>
+execute:
+  warning: false
+  message: false
+---
+
+
+## Setup {#sec-setup}
+
+```{r}
+#| label: setup
+#| code-fold: show
+library(glmmTMB)  
+library(pscl)
+library(tidyverse)   
+library(knitr)     
+```
+
+## Data Pre-processing
+
+First, download 2020 data from <https://www.census.gov/topics/research/guidance/planning-databases.html>.
+Then, run the following code to save data for Hawaii only.
+```{r}
+#| label: preprocess
+#| eval: false
+#| code-fold: show
+hdat <- read.csv("pdb2020bgv2_us.csv")
+hdat %>% select(State, State_name) %>% distinct()
+hawaii_block <- hdat %>% filter(State==15)
+write.csv(hawaii_block, "ACS_Hawaii_block.csv")
+```
+
+## Hawaii Data {#sec-data}
+
+```{r}
+#| label: read-data
+hawaii_block <- read.csv("ACS_Hawaii_block.csv")
+
+hblock <- hawaii_block %>%
+  select(num_no_insurance = No_Health_Ins_ACS_14_18,
+         med_age = Median_Age_ACS_14_18,
+         pct_poverty = pct_Prs_Blw_Pov_Lev_ACS_14_18,
+         pct_asst = pct_PUB_ASST_INC_ACS_14_18,
+         med_income = Med_HHD_Inc_BG_ACS_14_18)
+```
+
+**Response**
+
+| Variable | Description |
+|---|---|
+| `num_no_insurance` | Number of people with no health insurance coverage in the ACS |
+
+**Covariates**
+
+| Variable | Description |
+|---|---|
+| `pct_poverty` | Percentage of the ACS eligible population classified as below the poverty level |
+| `med_age` | Median age of the block group |
+| `pct_asst` | Percentage of ACS occupied housing units that receive public assistance income |
+| `med_income` | Median ACS household income (in \$1,000) |
+
+
+Complete-case analysis assuming missing completely at random.
+```{r}
+#| label: clean-data
+hblock_complete <- hblock %>%
+  na.omit() %>%
+  filter(med_income != "") %>%
+  mutate(med_income = as.numeric(str_remove_all(med_income, "[$,]")) / 1000)
+
+head(hblock_complete)
+```
+
+## Zero-inflated models {#sec-models}
+
+:::{.callout-note}
+We use the function `zeroinfl` in R package `pscl` to fit ZIP and ZINB. The model formula is specified as "count part | zero part".
+:::
+
+```{r}
+#| label: formulas2
+#| code-fold: show
+zi_full_formula <- num_no_insurance ~ 
+  med_age + pct_poverty + pct_asst + med_income |         # <1>
+  med_age + pct_poverty + pct_asst + med_income           # <2>
+
+zi_const_formula <- num_no_insurance ~ med_age + pct_poverty + pct_asst + med_income | # <3>
+                                       1  # <4>
+```
+1. Count model: covariates for the mean $\mu_i$ (log link) of the Poisson / NB count component.
+2. Zero model: covariates for the mixing proportion $\pi_i$ (logit link), i.e. the probability of a structural zero. Here the same four covariates are used.
+3. Same count model as before.
+4. Zero model with intercept only: a constant mixing proportion $\pi$ for every block group.
+
+### ZIP
+
+```{r}
+#| label: zip
+#| code-fold: show
+hblock_zip1 <- zeroinfl(zi_full_formula,  dist = "poisson", data = hblock_complete)
+hblock_zip_reduced <- zeroinfl(zi_const_formula, dist = "poisson", data = hblock_complete)
+
+# summary(hblock_zip1)
+# summary(hblock_zip_reduced)
+```
+
+### ZINB
+
+```{r}
+#| label: zinb
+#| code-fold: show
+hblock_zinb1 <- zeroinfl(zi_full_formula,  dist = "negbin", data = hblock_complete)
+hblock_zinb_reduced <- zeroinfl(zi_const_formula, dist = "negbin", data = hblock_complete)
+
+# summary(hblock_zinb1)
+# summary(hblock_zinb_reduced)
+```
+
+:::{.callout-note}
+We use the R package `glmmTMB` to fit ZIGP and ZICMP (note that it can also be used to fit ZIP and ZINB, or nonzero-inflated models). Specify one formula for count part (`count_formula`) and another one for zero part (`zi_formula`).
+:::
+
+```{r}
+#| label: formulas1
+#| code-fold: show
+count_formula <- num_no_insurance ~ med_age + pct_poverty + pct_asst + med_income #<1>
+zi_formula <- ~ med_age + pct_poverty + pct_asst + med_income #<2>
+```
+1. Count model: covariates for the mean $\mu_i$ (log link) of the GP / CMP count component.
+2. Zero model: for the mixing proportion $\pi_i$ (logit link)
+
+### ZIGP
+
+```{r}
+#| label: zigp
+#| code-fold: show
+zigp_full <- glmmTMB(count_formula, ziformula = zi_formula,
+                        family = genpois(link = "log"), data = hblock_complete)
+zigp_reduced <- glmmTMB(count_formula, ziformula = ~1,
+                        family = genpois(link = "log"), data = hblock_complete)
+
+# summary(zigp_full)
+# summary(zigp_reduced)
+```
+
+### ZICMP
+
+```{r}
+#| label: zicmp
+#| code-fold: show
+#| cache: true
+zicmp_full <- glmmTMB(count_formula, ziformula = zi_formula,
+                         family = compois(link = "log"), data = hblock_complete)
+zicmp_reduced <- glmmTMB(count_formula, ziformula = ~1,
+                         family = compois(link = "log"), data = hblock_complete)
+
+# summary(zicmp_full)
+# summary(zicmp_reduced)
+```
+
+
+### AIC and BIC
+
+```{r}
+#| label: aic-bic
+zi_models <- list(hblock_zip1, hblock_zip_reduced, hblock_zinb1, hblock_zinb_reduced,
+                  zigp_full, zigp_reduced, zicmp_full, zicmp_reduced)
+
+data.frame(
+  Model = rep(c("ZIP", "ZINB", "ZIGP", "ZICMP"), each = 2),
+  pi_structure = rep(c("with Covariates", "Constant"), 4),
+  AIC = sapply(zi_models, AIC),
+  BIC = sapply(zi_models, BIC)) %>%
+  kable(digits = 3, col.names = c("Model", "π structure", "AIC", "BIC"))
+```
+
+:::{.result}
+The ZINB regression model is preferred
+:::
+
+## Boundary likelihood ratio test for zero inflation
+
+```{r}
+#| label: non-zi-fits
+#| code-fold: show
+#| cache: true
+pois_fit <- glm(count_formula, family = poisson, data = hblock_complete)
+nb_fit <- MASS::glm.nb(count_formula, data = hblock_complete) 
+gp_fit <- glmmTMB(count_formula, family = genpois(link = "log"), data = hblock_complete)
+cmp_fit <- glmmTMB(count_formula, family = compois(link = "log"), data = hblock_complete)
+```
+
+```{r}
+#| label: boundary-lrt
+#| code-fold: show
+boundary_lrt <- function(null_fit, alt_fit) {
+  ll0 <- logLik(null_fit)   
+  ll1 <- logLik(alt_fit)  
+  d <- attr(ll1, "df") - attr(ll0, "df")   #<1>
+  stat <- 2 * (as.numeric(ll1) - as.numeric(ll0))  #<2>
+
+  p_naive <- pchisq(stat, df = d, lower.tail = FALSE) #<3>
+  p_boundary <- if (stat == 0) 1 else 0.5 * p_naive #<4>
+
+  data.frame(LRT = stat, p_naive_chisq = p_naive, p_boundary = p_boundary)
+}
+
+lrt_table <- bind_rows(
+  "Poisson vs ZIP" = boundary_lrt(pois_fit, hblock_zip_reduced),
+  "NB vs ZINB"     = boundary_lrt(nb_fit, hblock_zinb_reduced),
+  "GP vs ZIGP"     = boundary_lrt(gp_fit, zigp_reduced),
+  "CMP vs ZICMP"   = boundary_lrt(cmp_fit, zicmp_reduced),
+  .id = "Comparison" )
+
+colnames(lrt_table) <- c("Comparison", "LRT", "p (naive)", "p (boundary)")
+print(lrt_table)
+```
+1. The difference in df between the null and the alternative
+2. LRT statistic
+3. The usual p-value
+4. The p-value for boundary LRT
+
+:::{.callout-note}
+The usual p-value: $P(\chi^2_1>\Lambda)$.  
+The p-value for boundary LRT: $0.5 \times P(\chi^2_0>\Lambda) + 0.5 \times P(\chi^2_1>\Lambda) = 0.5 \times P(\chi^2_1>\Lambda)$
+:::
+
+::: {.result}
+**The p-values are all very close to 0.**
+:::
+
+
+
+## Adjusted $R^2$ for ZIP and ZINB {#sec-r2}
+As we mentioned in the slides, the adjusted $R^2$ formula are different. But we will see that it doesn't change the conclusion.
+
+### Martin & Hall (2016)
+
+```{r}
+#| label: r2-mh
+y  <- hblock_complete$num_no_insurance
+yp <- y[y > 0]  # positive counts, for the saturated model
+k  <- 4  # count-model covariates
+
+## ZIP
+ll_sat_zip<- sum(dpois(yp, lambda = yp, log = TRUE))
+ll_null_zip <- sum(dpois(y,  lambda = mean(y), log = TRUE))
+
+# pi with covariates (p = 4)
+ll_fit_zip1 <- as.numeric(logLik(hblock_zip1))
+r2_zip1 <- 1 - (2 * (ll_sat_zip - ll_fit_zip1) + k + 4 + 0.5) / (2 * (ll_sat_zip - ll_null_zip))
+
+# constant pi (p = 0)
+ll_fit_redu <- as.numeric(logLik(hblock_zip_reduced))
+r2_zip_redu <- 1 - (2 * (ll_sat_zip - ll_fit_redu) + k + 0 + 0.5) / (2 * (ll_sat_zip - ll_null_zip))
+
+## ZINB
+# pi with covariates (p = 4)
+theta <- hblock_zinb1$theta
+ll_sat <- sum(dnbinom(yp, size = theta, mu = yp, log = TRUE))
+ll_null <- sum(dnbinom(y,  size = theta, mu = mean(y), log = TRUE))
+ll_fit_zinb1 <- as.numeric(logLik(hblock_zinb1))
+r2_zinb1 <- 1 - (2 * (ll_sat - ll_fit_zinb1) + k + 4 + 1.5) / (2 * (ll_sat - ll_null))
+
+# constant pi (p = 0)
+theta <- hblock_zinb_reduced$theta
+ll_sat <- sum(dnbinom(yp, size = theta, mu = yp, log = TRUE))
+ll_null <- sum(dnbinom(y,  size = theta, mu = mean(y), log = TRUE))
+ll_fit_zinb_redu <- as.numeric(logLik(hblock_zinb_reduced))
+r2_zinb_redu <- 1 - (2 * (ll_sat - ll_fit_zinb_redu) + k + 0 + 1.5) / (2 * (ll_sat - ll_null))
+
+data.frame(
+  Model = c("ZIP", "ZIP", "ZINB", "ZINB"),
+  pi_structure = c("with Covariates", "Constant", "with Covariates", "Constant"),
+  R2_adj_MH = c(r2_zip1, r2_zip_redu, r2_zinb1, r2_zinb_redu)) %>%
+  kable(digits = 4, col.names = c("Model", "π structure", "Adjusted R² (MH)"))
+```
+
+### Reproduce Table 1 
+
+```{r}
+#| label: r2-young
+## ZIP
+ll_ref <- as.numeric(logLik(pois_fit)) # Poisson regression with covariates
+
+paper_zip1 <- 1-(ll_sat_zip - ll_fit_zip1 + 5 + 5 + 0.5)/(ll_sat_zip-ll_ref)
+paper_zip_redu <- 1-(ll_sat_zip - ll_fit_redu + 5 + 1 + 0.5)/(ll_sat_zip-ll_ref)
+
+## ZINB
+theta <- hblock_zinb1$theta # full-model theta, used for both ZINB fits
+ll_sat <- sum(dnbinom(yp, size = theta, mu = yp, log = TRUE))
+ll_ref <- as.numeric(logLik(nb_fit)) # NB regression
+
+paper_zinb1 <- 1-(ll_sat-ll_fit_zinb1  + 5 + 5 + 1.5)/(ll_sat-ll_ref)
+paper_zinb_redu <- 1-(ll_sat-ll_fit_zinb_redu + 5 + 1 + 1.5)/(ll_sat-ll_ref)
+
+data.frame(
+  Model = c("ZIP", "ZIP", "ZINB", "ZINB"),
+  pi_structure = c("with Covariates", "Constant", "with Covariates", "Constant"),
+  R2_adj_MH = c(r2_zip1, r2_zip_redu, r2_zinb1, r2_zinb_redu),
+  R2_adj = c(paper_zip1, paper_zip_redu, paper_zinb1, paper_zinb_redu)) %>%
+  kable(digits = 4,
+        col.names = c("Model", "π structure", "Adjusted R² (MH)", "Adjusted R² (Paper)"))
+```
+
+:::{.result}
+Based on the adjusted-R2 quantities, the ZINB model where the mixing proportions include covariates would be the model selected, since the adjusted-R2 with covariates is greater than that without covariates. Regardless of the formula, we reach the same conclusion.
+:::
+
+:::{.callout-warning}
+The adjusted-R2 quantities are only compared within a particular ZI regression model type.
+:::
+
