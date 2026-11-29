@@ -46,6 +46,7 @@ execute:
 
 1. Fit ZIP, ZINB, ZIGP and ZICMP mixed models (and their non-ZI counterparts) with in `glmmTMB`
 2. Compare models using BIC
+3. Fit a Bayesian model
 :::
 
 
