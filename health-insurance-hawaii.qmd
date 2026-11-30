@@ -285,11 +285,11 @@ ll_null_zip <- sum(dpois(y,  lambda = mean(y), log = TRUE))
 
 # pi with covariates (p = 4)
 ll_fit_zip1 <- as.numeric(logLik(hblock_zip1))
-r2_zip1 <- 1 - (2 * (ll_sat_zip - ll_fit_zip1) + k + 4 + 0.5) / (2 * (ll_sat_zip - ll_null_zip))
+r2_zip1 <- 1 - ((ll_sat_zip - ll_fit_zip1) + k + 4 + 0.5)/((ll_sat_zip - ll_null_zip))
 
 # constant pi (p = 0)
 ll_fit_redu <- as.numeric(logLik(hblock_zip_reduced))
-r2_zip_redu <- 1 - (2 * (ll_sat_zip - ll_fit_redu) + k + 0 + 0.5) / (2 * (ll_sat_zip - ll_null_zip))
+r2_zip_redu <- 1 - ((ll_sat_zip - ll_fit_redu) + k + 0 + 0.5)/((ll_sat_zip - ll_null_zip))
 
 ## ZINB
 # pi with covariates (p = 4)
@@ -297,14 +297,14 @@ theta <- hblock_zinb1$theta
 ll_sat <- sum(dnbinom(yp, size = theta, mu = yp, log = TRUE))
 ll_null <- sum(dnbinom(y,  size = theta, mu = mean(y), log = TRUE))
 ll_fit_zinb1 <- as.numeric(logLik(hblock_zinb1))
-r2_zinb1 <- 1 - (2 * (ll_sat - ll_fit_zinb1) + k + 4 + 1.5) / (2 * (ll_sat - ll_null))
+r2_zinb1 <- 1 - ((ll_sat - ll_fit_zinb1) + k + 4 + 1.5)/((ll_sat - ll_null))
 
 # constant pi (p = 0)
 theta <- hblock_zinb_reduced$theta
 ll_sat <- sum(dnbinom(yp, size = theta, mu = yp, log = TRUE))
 ll_null <- sum(dnbinom(y,  size = theta, mu = mean(y), log = TRUE))
 ll_fit_zinb_redu <- as.numeric(logLik(hblock_zinb_reduced))
-r2_zinb_redu <- 1 - (2 * (ll_sat - ll_fit_zinb_redu) + k + 0 + 1.5) / (2 * (ll_sat - ll_null))
+r2_zinb_redu <- 1 - ((ll_sat - ll_fit_zinb_redu) + k + 0 + 1.5)/((ll_sat - ll_null))
 
 data.frame(
   Model = c("ZIP", "ZIP", "ZINB", "ZINB"),
