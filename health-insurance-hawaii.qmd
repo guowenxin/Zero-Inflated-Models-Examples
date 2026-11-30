@@ -121,13 +121,11 @@ zi_full_formula <- num_no_insurance ~
   med_age + pct_poverty + pct_asst + med_income |         # <1>
   med_age + pct_poverty + pct_asst + med_income           # <2>
 
-zi_const_formula <- num_no_insurance ~ med_age + pct_poverty + pct_asst + med_income | # <3>
-                                       1  # <4>
+zi_const_formula <- num_no_insurance ~ med_age + pct_poverty + pct_asst + med_income | 1  # <3>
 ```
 1. Count model: covariates for the mean $\mu_i$ (log link) of the Poisson / NB count component.
 2. Zero model: covariates for the mixing proportion $\pi_i$ (logit link), i.e. the probability of a structural zero. Here the same four covariates are used.
-3. Same count model as before.
-4. Zero model with intercept only: a constant mixing proportion $\pi$ for every block group.
+3. Same count model as before. Zero model with intercept only: a constant mixing proportion $\pi$ for every block group.
 
 ### ZIP
 
